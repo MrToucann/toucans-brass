@@ -60,6 +60,10 @@ const REST_DZ_M: f32 = 0.002;
 const SETTLE_RATIO: f32 = 0.80;
 /// Points this close to death are left to fade out.
 const DYING_RATIO: f32 = 0.99;
+/// `m_invLife` of a flushed casing: a settled one fades out in at most 0.2 s.
+const FLUSH_INV_LIFE: f32 = 1.0;
+/// How long after a clear shell emitters keep flushing.
+const FLUSH_WINDOW_MS: u64 = 500;
 /// Vanilla seconds spent reaching `SETTLE_RATIO`.
 const VANILLA_SETTLE_S: f32 = 3.4;
 
@@ -118,6 +122,9 @@ static HAS_SETTLED: AtomicBool = AtomicBool::new(false);
 static HAS_KICKS: AtomicBool = AtomicBool::new(false);
 /// `now_ms` of the last stale-entry sweep.
 static LAST_SWEEP_MS: AtomicU64 = AtomicU64::new(0);
+
+/// `now_ms` until which a clear flushes settled casings.
+static FLUSH_UNTIL_MS: AtomicU64 = AtomicU64::new(0);
 
 /// Monotonic milliseconds since the first call.
 fn now_ms() -> u64 {
@@ -458,11 +465,20 @@ pub fn clear_kicks() {
     publish(&state);
 }
 
-/// Forgets all settled casings and kicks. Lock-free when there are none.
+/// Forgets all settled casings and kicks, and has shell emitters fade their settled particles.
+/// Lock-free when there are none.
 pub fn clear_settled() {
+    // Unconditional: slowed casings that are still moving are not in the table.
+    FLUSH_UNTIL_MS.store(now_ms().saturating_add(FLUSH_WINDOW_MS), Ordering::Release);
     if HAS_SETTLED.load(Ordering::Acquire) || HAS_KICKS.load(Ordering::Acquire) {
         reset_state();
     }
+}
+
+/// Whether settled casings must fade now: persistence is off, or a clear is recent.
+fn flushing() -> bool {
+    let enabled = SETTINGS.enabled.get() && SETTINGS.persistent_brass.get();
+    !enabled || now_ms() < FLUSH_UNTIL_MS.load(Ordering::Acquire)
 }
 
 /// Once per `SWEEP_MS`, drops stale entries. Lock-free on all other calls.
@@ -697,7 +713,7 @@ impl<M: TitleMemory> Mem<M> {
                 }
                 continue;
             }
-            if inv_life.is_finite() && inv_life > pass.target * 1.15 {
+            if inv_life.is_finite() && (inv_life - pass.target).abs() > pass.target * 0.05 {
                 self.set(item + POINT_INV_LIFE, pass.target);
             }
             let Some(pos) = self.get::<[f32; 3]>(item + POINT_POS) else { continue };
@@ -755,6 +771,34 @@ impl<M: TitleMemory> Mem<M> {
         departed
     }
 
+    /// Drops the emitter's entries and lets its settled points expire.
+    fn flush_points(&self, items: usize, count: usize, emitter: usize, state: &mut State) {
+        state.evict_emitter(emitter);
+        for i in 0..count {
+            let Some(item) = i.checked_mul(POINT_STRIDE).and_then(|off| items.checked_add(off)) else { return };
+            let field = |off: usize| item.checked_add(off).and_then(|a| self.get::<f32>(a));
+            let (Some(ratio), Some(inv_life)) = (field(POINT_LIFE_RATIO), field(POINT_INV_LIFE)) else {
+                continue;
+            };
+            // False for NaN.
+            if (SETTLE_RATIO..DYING_RATIO).contains(&ratio) && inv_life.is_finite() && inv_life < FLUSH_INV_LIFE * 0.95 {
+                self.set(item + POINT_INV_LIFE, FLUSH_INV_LIFE);
+            }
+        }
+    }
+
+    /// One update of a shell emitter's points, under the current settings.
+    /// Returns whether a casing has left the gun; never while flushing.
+    fn apply(&self, items: usize, count: usize, emitter: usize, dt: f32, state: &mut State, pins: &mut Vec<Pin>) -> bool {
+        if flushing() {
+            self.flush_points(items, count, emitter, state);
+            return false;
+        }
+        let target = compute_target_inv_life(SETTINGS.casing_lifetime_sec.get());
+        let pass = Pass { target, emitter, feet: player_feet(), step: physics_step(dt), now_ms: now_ms() };
+        self.update_points(items, count, &pass, state, pins)
+    }
+
     /// Pins again whatever the update changed.
     fn repin(&self, pins: &[Pin]) {
         for pin in pins {
@@ -805,7 +849,8 @@ fn announce(name: &str) {
 
 /// Does not allocate unless a settled casing is pinned. Returns whether a casing has left the gun.
 fn on_update(emitter_inst: usize, dt: f32, pins: &mut Vec<Pin>) -> bool {
-    if !SETTINGS.enabled.get() || !SETTINGS.persistent_brass.get() || STOPPED.load(Ordering::Relaxed) {
+    // Disabled settings do not return here: settled casings still have to be flushed.
+    if STOPPED.load(Ordering::Relaxed) {
         return false;
     }
     let Some(host) = HOST.get() else { return false };
@@ -815,10 +860,8 @@ fn on_update(emitter_inst: usize, dt: f32, pins: &mut Vec<Pin>) -> bool {
         return false;
     }
     if let Some((items, count)) = mem.points(host.title_base(), emitter_inst) {
-        let target = compute_target_inv_life(SETTINGS.casing_lifetime_sec.get());
-        let pass = Pass { target, emitter: emitter_inst, feet: player_feet(), step: physics_step(dt), now_ms: now_ms() };
         let mut state = state();
-        let departed = mem.update_points(items, count, &pass, &mut state, pins);
+        let departed = mem.apply(items, count, emitter_inst, dt, &mut state, pins);
         publish(&state);
         return departed;
     }
@@ -921,6 +964,7 @@ pub fn restore_all(_host: Host) {
     DETACH_LOGGED.store(false, Ordering::Relaxed);
     set_player_feet(Foot::default(), Foot::default());
     reset_state();
+    FLUSH_UNTIL_MS.store(0, Ordering::Release);
     CACHES.clear();
 }
 
@@ -941,6 +985,7 @@ pub fn install(host: Host) -> Option<u64> {
     }
     CACHES.clear();
     reset_state();
+    FLUSH_UNTIL_MS.store(0, Ordering::Release);
     STOPPED.store(false, Ordering::Relaxed);
     ATTACH_FN.store(0, Ordering::Release);
     GET_ATTACH_FN.store(0, Ordering::Release);
@@ -1173,7 +1218,7 @@ mod tests {
             (0.799, 0.235, 0.235),
             (0.80, 0.235, target),
             (0.985, 0.235, target),
-            (0.85, target * 1.1, target * 1.1),
+            (0.85, target * 1.04, target * 1.04),
             (0.99, 0.235, 0.235),
             (f32::NAN, 0.235, 0.235),
             (0.8, f32::INFINITY, f32::INFINITY),
@@ -1329,6 +1374,71 @@ mod tests {
         state.insert(SettledShell { seen_ms, ..shell(&local, 0) });
         state.push_kick(KickEvent { pos: POS, speed: 1.0 });
         publish(&state);
+    }
+
+    /// Restores the default settings and ends any flush, also when the test panics.
+    struct Defaults;
+
+    impl Drop for Defaults {
+        fn drop(&mut self) {
+            SETTINGS.enabled.set(true);
+            SETTINGS.persistent_brass.set(true);
+            SETTINGS.casing_lifetime_sec.set(180.0);
+            FLUSH_UNTIL_MS.store(0, Ordering::Release);
+        }
+    }
+
+    fn apply(m: &Mem<Fake>, state: &mut State, item: usize) -> (bool, usize) {
+        let mut pins = Vec::new();
+        let departed = m.apply(item, 1, 0x1000, DT, state, &mut pins);
+        (departed, pins.len())
+    }
+
+    fn inv_life(m: &Mem<Fake>, item: usize) -> f32 {
+        m.get::<f32>(item + POINT_INV_LIFE).unwrap()
+    }
+
+    /// One casing settled and slowed to the default lifetime.
+    fn slowed() -> (Mem<Fake>, Box<State>, usize) {
+        let (_, _, item) = point_list(0, 0, [1, 0]);
+        let (m, mut state) = (mem(), Box::new(State::new()));
+        resting(item, 0.85, POS, ROT);
+        put(item + POINT_INV_LIFE, 0.235f32);
+        apply(&m, &mut state, item);
+        assert_eq!((state.count, inv_life(&m, item)), (1, compute_target_inv_life(180.0)));
+        (m, state, item)
+    }
+
+    #[test]
+    fn clear_flushes_settled_visual_brass() {
+        let (_globals, _defaults) = (globals(), Defaults);
+        drop(Defaults);
+        let (m, mut state, item) = slowed();
+        clear_settled();
+        assert_eq!(apply(&m, &mut state, item), (false, 0));
+        assert_eq!((state.count, inv_life(&m, item)), (0, FLUSH_INV_LIFE));
+    }
+
+    #[test]
+    fn disabling_flushes_settled_visual_brass() {
+        let (_globals, _defaults) = (globals(), Defaults);
+        for flag in [&SETTINGS.enabled, &SETTINGS.persistent_brass] {
+            drop(Defaults);
+            let (m, mut state, item) = slowed();
+            flag.set(false);
+            assert_eq!(apply(&m, &mut state, item), (false, 0));
+            assert_eq!((state.count, inv_life(&m, item)), (0, FLUSH_INV_LIFE));
+        }
+    }
+
+    #[test]
+    fn lowering_lifetime_speeds_up_settled_brass() {
+        let (_globals, _defaults) = (globals(), Defaults);
+        drop(Defaults);
+        let (m, mut state, item) = slowed();
+        SETTINGS.casing_lifetime_sec.set(10.0);
+        apply(&m, &mut state, item);
+        assert_eq!((state.count, inv_life(&m, item)), (1, compute_target_inv_life(10.0)));
     }
 
     #[test]

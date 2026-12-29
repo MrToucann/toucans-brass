@@ -250,6 +250,12 @@ fn parse_models(text: &str) -> Vec<u64> {
         .collect()
 }
 
+/// Ground-plane unit `forward` and `right` of an entity heading.
+fn heading_axes(heading_rad: f32) -> ([f32; 2], [f32; 2]) {
+    let (sin, cos) = heading_rad.sin_cos();
+    ([-sin, cos], [cos, sin])
+}
+
 impl PersistentBrass {
     /// Tracks one spent casing from `ped`, with a prop if a model is streamed in.
     /// `jitter` moves the port horizontally; `at` is when the shot (or dump) happens. Pumps and
@@ -269,8 +275,7 @@ impl PersistentBrass {
         let game = Game(self.host);
         let player = player_pos.is_some();
         let Some(base) = player_pos.or_else(|| game.coords(ped)) else { return };
-        let heading = game.heading_deg(ped).to_radians();
-        let (forward, right) = ([-heading.sin(), heading.cos()], [heading.cos(), heading.sin()]);
+        let (forward, right) = heading_axes(game.heading_rad(ped));
         let port = player
             .then(|| game.weapon_entity(ped))
             .flatten()
@@ -638,6 +643,22 @@ declare_mod!(PersistentBrass);
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn heading_axes_take_radians() {
+        use std::f32::consts::{FRAC_PI_2, PI};
+        for (heading, forward, right) in [
+            (0.0, [0.0, 1.0], [1.0, 0.0]),
+            (FRAC_PI_2, [-1.0, 0.0], [0.0, 1.0]),
+            (PI, [0.0, -1.0], [-1.0, 0.0]),
+        ] {
+            let got = heading_axes(heading);
+            for k in 0..2 {
+                assert!((got.0[k] - forward[k]).abs() < 1e-6, "forward at {heading}: {got:?}");
+                assert!((got.1[k] - right[k]).abs() < 1e-6, "right at {heading}: {got:?}");
+            }
+        }
+    }
 
     #[test]
     fn ducks_under_the_gunshot() {

@@ -13,6 +13,10 @@ impl Flag {
     pub fn get(&self) -> bool {
         self.0.load(Relaxed)
     }
+    #[cfg(test)]
+    pub fn set(&self, v: bool) {
+        self.0.store(v, Relaxed);
+    }
 }
 
 pub struct Number(AtomicU32);
@@ -22,6 +26,10 @@ impl Number {
     }
     pub fn get(&self) -> f32 {
         f32::from_bits(self.0.load(Relaxed))
+    }
+    #[cfg(test)]
+    pub fn set(&self, v: f32) {
+        self.0.store(v.to_bits(), Relaxed);
     }
 }
 

@@ -196,7 +196,7 @@ impl Game {
         self.vector(GET_PED_BONE_COORDS, &[ped[0], ped[1], u64::from(bone_hash), 0, 0])
     }
 
-    pub fn heading_deg(self, e: Entity) -> f32 {
+    pub fn heading_rad(self, e: Entity) -> f32 {
         let h = self.call::<1>(GET_ENTITY_HEADING, &e).map_or(0.0, |r| f32::from_bits(r[0] as u32));
         if h.is_finite() { h } else { 0.0 }
     }
@@ -212,8 +212,8 @@ impl Game {
 
     pub fn camera(self) -> Option<([f32; 3], f32)> {
         let at = self.vector(GET_FINAL_RENDERED_CAM_COORD, &[])?;
-        // Rotation is (pitch, roll, yaw) in degrees.
-        let yaw = self.vector(GET_FINAL_RENDERED_CAM_ROT, &[2]).map_or(0.0, |r| r[2].to_radians());
+        // Rotation is (pitch, roll, yaw) in radians.
+        let yaw = self.vector(GET_FINAL_RENDERED_CAM_ROT, &[2]).map_or(0.0, |r| if r[2].is_finite() { r[2] } else { 0.0 });
         Some((at, yaw))
     }
 
