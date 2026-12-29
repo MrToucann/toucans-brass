@@ -1,0 +1,18 @@
+[package]
+name = "persistent_brass"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+pengvin-mod = { path = "/var/home/mr.toucann/PengVIn/crates/pengvin-mod" }
+
+[profile.release]
+strip = true
+lto = "thin"
+codegen-units = 1
+
+[workspace]
