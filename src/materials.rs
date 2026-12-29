@@ -198,7 +198,7 @@ impl Materials {
         host.log(
             LogLevel::Info,
             &format!(
-                "materials: indexed {} GTA VI materials (concrete={}, metal={}, wood={}, dirt={}, soft={}, water={})",
+                "materials: indexed {} title materials (concrete={}, metal={}, wood={}, dirt={}, soft={}, water={})",
                 live.len(),
                 n(S::Concrete),
                 n(S::Metal),

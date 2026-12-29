@@ -4,3 +4,4 @@ author = "mr.toucann"
 description = "Persistent brass casings with realistic, surface-aware 3D clink audio. Revolvers dump their spent brass on reload."
 library = "libpersistent_brass.so"
 abi = "1.6"
+enabled = false

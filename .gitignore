@@ -3,3 +3,5 @@
 *.zip
 *.log
 *.so
+*.ini
+shot_*.txt

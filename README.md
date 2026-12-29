@@ -1,17 +1,17 @@
 # Persistent Brass
 
-Native Linux PengVIn mod (ABI v1.6) for **GTA VI Build 1.0.2.1** that makes ejected brass casings and shotgun hulls stay on the ground with realistic surface-aware 3D acoustics and interactive per-boot kick physics.
+Native Linux PengVIn mod (ABI v1.6) for **title Build 1.0.2.1** that makes ejected brass casings and shotgun hulls stay on the ground with realistic surface-aware 3D acoustics and interactive per-boot kick physics.
 
 ## Features
 
 - **Engine-Native PTFX Persistence (Physics-Preserving):**
   - Hooks `ptxEmitterInst::UpdatePoints` (`+0x04F3D510`) on `weap_eject_*_shell` emitters without modifying `.ypt` asset rules.
-  - Casings run **100% vanilla GTA VI physics** while airborne, colliding, bouncing, and settling (`life_ratio 0.00 → 0.80`), then smoothly extend their remaining life to your configured **Casing lifetime (s)** (default `180 s`, range `10–600 s`) with zero spinning or floating.
+  - Casings run **100% vanilla physics of the title** while airborne, colliding, bouncing, and settling (`life_ratio 0.00 → 0.80`), then smoothly extend their remaining life to your configured **Casing lifetime (s)** (default `180 s`, range `10–600 s`) with zero spinning or floating.
 - **Interactive Per-Boot Ground-Kick Physics:**
   - Tracks `SKEL_L_Foot` (`0x3EC3BB37`) and `SKEL_R_Foot` (`0xAFCE3373`) independently via `PED::GET_PED_BONE_COORDS`.
   - Walking or sprinting through settled brass physically kicks individual shells with explicit `-9.81 m/s²` gravity, floor-Z bounce, air drag, ground friction, and speed-linked tumble — directly synced to 3D scuff/skitter audio at the kicked shell's exact coordinates.
 - **Surface-Aware & Sub-Material 3D Acoustics:**
-  - Live-indexes all **653 GTA VI physics materials** from `g_materialMgr` (`+0x0A9B33C0`) across 7 surface classes (`Concrete`, `Metal`, `Wood`, `DirtGravel`, `Soft`, `Water`, and `Cabin`) plus 4 acoustic sub-material tones (`SheetMetal` car hoods, `HardGlaze` tile/glass/linoleum, `CoarseAsphalt` tarmac, `HollowWood`).
+  - Live-indexes all **653 physics materials in the title** from `g_materialMgr` (`+0x0A9B33C0`) across 7 surface classes (`Concrete`, `Metal`, `Wood`, `DirtGravel`, `Soft`, `Water`, and `Cabin`) plus 4 acoustic sub-material tones (`SheetMetal` car hoods, `HardGlaze` tile/glass/linoleum, `CoarseAsphalt` tarmac, `HollowWood`).
   - Ballistic drop timing from real fall height (`12 m` probe + ped-underfoot fallback), caliber-specific bounce physics (`SmallBrass`, `LargeBrass`, `ShotgunHull`), brass-on-brass pile pings, pump-shotgun (`0.34 s`) & bolt-action (`0.42 s`) cycle delays, revolver reload dumps, and moving-car cabin clinks (`PED::IS_PED_IN_ANY_VEHICLE`).
   - Load-time WAV conditioning (leading-silence trim, single-hit transient extraction, active-RMS normalization to `-22 dBFS` / `-6 dBFS` peak ceiling), shuffle-bag no-immediate-repeat playback, rapid-fire burst limiter (`3 / 45 ms`), and subtle gunshot transient ducking.
 - **Performance:**
@@ -37,12 +37,12 @@ All settings update live in PengVIn's Mod Settings menu:
 
 ## Building & Installing
 
-Requires Rust (2024 edition) and the `pengvin-mod` crate from PengVIn:
+Requires Rust (2024 edition). The `pengvin-mod` crate is vendored in `sdk/pengvin-mod` (MIT):
 
 ```bash
-cargo test
+cargo test --release --locked
 cargo clippy --all-targets -- -D warnings
-cargo build --release
+cargo build --release --locked
 ```
 
 Copy `mod.toml` and `target/release/libpersistent_brass.so` into:

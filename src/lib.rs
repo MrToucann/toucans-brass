@@ -550,7 +550,7 @@ impl NativeMod for PersistentBrass {
                     } else {
                         (
                             LogLevel::Warn,
-                            "props: no valid 64-bit GTA VI casing model loaded; running audio-only until a 64-bit hash is set in data_dir/casing_models.txt",
+                            "props: no valid 64-bit title casing model loaded; running audio-only until a 64-bit hash is set in data_dir/casing_models.txt",
                         )
                     };
                     self.host.log(level, message);

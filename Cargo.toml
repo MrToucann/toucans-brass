@@ -3,12 +3,14 @@ name = "persistent_brass"
 version = "0.1.0"
 edition = "2024"
 publish = false
+license = "MIT"
+rust-version = "1.88"
 
 [lib]
 crate-type = ["cdylib"]
 
 [dependencies]
-pengvin-mod = { path = "/var/home/mr.toucann/PengVIn/crates/pengvin-mod" }
+pengvin-mod = { path = "sdk/pengvin-mod" }
 
 [profile.release]
 strip = true
@@ -16,3 +18,8 @@ lto = "thin"
 codegen-units = 1
 
 [workspace]
+
+[profile.quick]
+inherits = "release"
+lto = "off"
+incremental = true
