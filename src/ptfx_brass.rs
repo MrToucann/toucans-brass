@@ -27,6 +27,19 @@ const BUF_INDEX_RVA: usize = 0x06DC_C3A4;
 /// `ptxPointItem` pool bases, one per buffer, at `+8 + 8 * index`.
 const POOLS_RVA: usize = 0x06DC_C388;
 
+/// `ptfxAttach::Attach`.
+const ATTACH_RVA: usize = 0x04E9_0590;
+const ATTACH_BYTES: [u8; 10] = [0x41, 0x56, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x50];
+/// `ptxEffectInst::m_attachMode`, a `u8`.
+const EFFECT_ATTACH_MODE: usize = 0x400;
+/// `ptxEffectInst::m_attachEntityHandle`, a `u32`.
+const EFFECT_ATTACH_ENTITY: usize = 0x424;
+const MODE_ENTITY: u8 = 1;
+const MODE_WORLD: u8 = 2;
+const NO_ENTITY: u32 = 0xFFFC_FFFF;
+/// Life ratio past which a casing has certainly left the gun.
+const DEPARTED_RATIO: f32 = 0.25;
+
 const EMITTER_RULE: usize = 0x88;
 const EMITTER_LIST: usize = 0x390;
 const RULE_NAME: usize = 0x20;
@@ -91,6 +104,8 @@ const MAX_LOGGED: usize = 64;
 
 static HOST: OnceLock<Host> = OnceLock::new();
 static ORIGINAL: AtomicUsize = AtomicUsize::new(0);
+/// Address of `ptfxAttach::Attach`; `0` while unverified.
+static ATTACH_FN: AtomicUsize = AtomicUsize::new(0);
 static STOPPED: AtomicBool = AtomicBool::new(false);
 static LOGS: Mutex<Logs> = Mutex::new(Logs { queue: Vec::new(), seen: Vec::new() });
 /// Set while `Logs::queue` holds lines.
@@ -521,7 +536,7 @@ impl TitleMemory for Memory {
     }
 
     fn write(&self, addr: usize, data: &[u8]) -> bool {
-        // SAFETY: only `Mem::set` calls this, on a field of a shell emitter's point.
+        // SAFETY: only `Mem::set` calls this, on a field of a shell emitter's point or effect.
         unsafe { Memory::write(self, addr, data) }
     }
 }
@@ -530,6 +545,7 @@ impl TitleMemory for Memory {
 trait Plain: Copy + Default {}
 impl Plain for u8 {}
 impl Plain for i32 {}
+impl Plain for u32 {}
 impl Plain for f32 {}
 impl Plain for u64 {}
 impl Plain for usize {}
@@ -657,20 +673,24 @@ impl<M: TitleMemory> Mem<M> {
 
     /// Slows every old point of the list, and advances and pins those in the settled table.
     /// Airborne and dying points are untouched and lose any entry their index had.
-    fn update_points(&self, items: usize, count: usize, pass: &Pass, state: &mut State, pins: &mut Vec<Pin>) {
+    /// Returns whether any point's casing has left the gun.
+    fn update_points(&self, items: usize, count: usize, pass: &Pass, state: &mut State, pins: &mut Vec<Pin>) -> bool {
+        let mut departed = false;
         state.tick += 1;
         if count == 0 {
             state.evict_emitter(pass.emitter);
         }
         for i in 0..count {
             let Some(item) = i.checked_mul(POINT_STRIDE).and_then(|off| items.checked_add(off)) else {
-                return;
+                return departed;
             };
-            let Ok(idx) = u16::try_from(i) else { return };
+            let Ok(idx) = u16::try_from(i) else { return departed };
             let field = |off: usize| item.checked_add(off).and_then(|a| self.get::<f32>(a));
             let (Some(ratio), Some(inv_life)) = (field(POINT_LIFE_RATIO), field(POINT_INV_LIFE)) else {
                 continue;
             };
+            // False for NaN.
+            departed |= ratio >= DEPARTED_RATIO;
             let mut slot = state.find(pass.emitter, idx);
             // False for NaN.
             if !(SETTLE_RATIO..DYING_RATIO).contains(&ratio) {
@@ -734,6 +754,25 @@ impl<M: TitleMemory> Mem<M> {
             self.pin(&pin);
             pins.push(pin);
         }
+        departed
+    }
+
+    /// Detaches an effect that still follows the weapon once its casing is out, so destroying the
+    /// weapon entity does not kill it. Call only outside the original update.
+    fn detach_effect(&self, effect: usize, departed: bool, attach: impl FnOnce()) {
+        if !departed || effect == 0 {
+            return;
+        }
+        let field = |off: usize| effect.checked_add(off);
+        let (Some(mode_at), Some(entity_at)) = (field(EFFECT_ATTACH_MODE), field(EFFECT_ATTACH_ENTITY)) else {
+            return;
+        };
+        if self.get::<u8>(mode_at) == Some(MODE_ENTITY)
+            && self.get::<u32>(entity_at).is_some_and(|h| h != NO_ENTITY)
+        {
+            attach();
+            self.set(mode_at, MODE_WORLD);
+        }
     }
 
     /// Pins again whatever the update changed.
@@ -784,33 +823,44 @@ fn announce(name: &str) {
     HAS_LOGS.store(true, Ordering::Release);
 }
 
-/// Does not allocate unless a settled casing is pinned.
-fn on_update(emitter_inst: usize, dt: f32, pins: &mut Vec<Pin>) {
+/// Does not allocate unless a settled casing is pinned. Returns whether a casing has left the gun.
+fn on_update(emitter_inst: usize, dt: f32, pins: &mut Vec<Pin>) -> bool {
     if !SETTINGS.enabled.get() || !SETTINGS.persistent_brass.get() || STOPPED.load(Ordering::Relaxed) {
-        return;
+        return false;
     }
-    let Some(host) = HOST.get() else { return };
+    let Some(host) = HOST.get() else { return false };
     let mem = Mem(host.memory());
-    let Some(rule) = mem.ptr(emitter_inst, EMITTER_RULE) else { return };
+    let Some(rule) = mem.ptr(emitter_inst, EMITTER_RULE) else { return false };
     if !is_shell_rule(&CACHES, &mem, rule, announce) {
-        return;
+        return false;
     }
     if let Some((items, count)) = mem.points(host.title_base(), emitter_inst) {
         let target = compute_target_inv_life(SETTINGS.casing_lifetime_sec.get());
         let pass = Pass { target, emitter: emitter_inst, feet: player_feet(), step: physics_step(dt), now_ms: now_ms() };
         let mut state = state();
-        mem.update_points(items, count, &pass, &mut state, pins);
+        let departed = mem.update_points(items, count, &pass, &mut state, pins);
         publish(&state);
+        return departed;
     }
+    false
 }
 
-fn after_update(pins: &[Pin]) {
-    if let Some(host) = HOST.get() {
-        Mem(host.memory()).repin(pins);
+fn after_update(pins: &[Pin], effect_inst: *mut u8, departed: bool) {
+    let Some(host) = HOST.get() else { return };
+    let mem = Mem(host.memory());
+    mem.repin(pins);
+    let attach = ATTACH_FN.load(Ordering::Acquire);
+    if attach != 0 {
+        // SAFETY: `install` verified the prologue of the function at this address.
+        let attach: Attach = unsafe { std::mem::transmute(attach) };
+        // SAFETY: `effect_inst` is the live effect of this update; a null entity detaches it.
+        mem.detach_effect(effect_inst as usize, departed, || unsafe { attach(effect_inst, std::ptr::null(), -1, 0, 0) });
     }
 }
 
 type UpdatePoints = unsafe extern "win64" fn(*mut u8, *mut u8, *mut u8, f32) -> u64;
+/// `(effect_inst, entity, bone_idx, attach_mode, flag)`.
+type Attach = unsafe extern "win64" fn(*mut u8, *const u8, i32, i32, u8);
 
 // Returns `u64` only to pass the original's RAX through untouched.
 unsafe extern "win64" fn update_detour(emitter_inst: *mut u8, effect_inst: *mut u8, arg3: *mut u8, dt: f32) -> u64 {
@@ -820,12 +870,15 @@ unsafe extern "win64" fn update_detour(emitter_inst: *mut u8, effect_inst: *mut 
     }
     // Slow first so this update already ages the points at the new rate. Never unwind into the title.
     let mut pins = Vec::new();
-    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| on_update(emitter_inst as usize, dt, &mut pins)));
+    let departed =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| on_update(emitter_inst as usize, dt, &mut pins)))
+            .unwrap_or(false);
     // SAFETY: the host stored the trampoline for this target before enabling the detour.
     let original: UpdatePoints = unsafe { std::mem::transmute(original) };
     let result = unsafe { original(emitter_inst, effect_inst, arg3, dt) };
-    if !pins.is_empty() {
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| after_update(&pins)));
+    // Detaching waits until here so `Attach` never runs while the update is mid-frame.
+    if departed || !pins.is_empty() {
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| after_update(&pins, effect_inst, departed)));
     }
     result
 }
@@ -851,6 +904,7 @@ pub fn sync(host: Host) {
 /// Stops further slowing. Nothing to restore: only live particles were written.
 pub fn restore_all(_host: Host) {
     STOPPED.store(true, Ordering::Relaxed);
+    ATTACH_FN.store(0, Ordering::Release);
     set_player_feet(Foot::default(), Foot::default());
     reset_state();
     CACHES.clear();
@@ -874,10 +928,18 @@ pub fn install(host: Host) -> Option<u64> {
     CACHES.clear();
     reset_state();
     STOPPED.store(false, Ordering::Relaxed);
+    ATTACH_FN.store(0, Ordering::Release);
     let target = host.title_base() + UPDATE_RVA;
     if !supported_build(host) || !host.memory().is_readable(target, UPDATE_BYTES.len()) {
         host.log(LogLevel::Warn, "ptfx_brass: unsupported title build, not hooked");
         return None;
+    }
+    let attach = host.title_base() + ATTACH_RVA;
+    let mut probe = [0u8; ATTACH_BYTES.len()];
+    if host.memory().read(attach, &mut probe) && probe == ATTACH_BYTES {
+        ATTACH_FN.store(attach, Ordering::Release);
+    } else {
+        host.log(LogLevel::Warn, "ptfx_brass: ptfxAttach::Attach mismatch, casings stay attached to weapons");
     }
     let desc = DetourDesc {
         size: DetourDesc::SIZE_V1_6,
@@ -1337,6 +1399,34 @@ mod tests {
         assert_eq!(state.count, state.table.iter().flatten().count());
         (0..20).for_each(|_| state.push_kick(KickEvent { pos: POS, speed: 1.0 }));
         assert_eq!(state.kick_count, MAX_KICK_EVENTS);
+    }
+
+    #[test]
+    fn detaches_only_an_attached_effect_whose_casing_left_the_gun() {
+        // (life ratio, attach mode, entity handle, detaches)
+        for (ratio, mode, handle, expected) in [
+            (0.25, MODE_ENTITY, 7, true),
+            (0.90, MODE_ENTITY, 7, true),
+            (0.249, MODE_ENTITY, 7, false),
+            (f32::NAN, MODE_ENTITY, 7, false),
+            (0.50, MODE_WORLD, 7, false),
+            (0.50, MODE_ENTITY, NO_ENTITY, false),
+        ] {
+            let (_, _, item) = point_list(0, 0, [1, 0]);
+            resting(item, ratio, POS, ROT);
+            let effect = Box::leak(Box::new([0u64; 0x430 / 8])).as_mut_ptr() as usize;
+            put(effect + EFFECT_ATTACH_MODE, mode);
+            put(effect + EFFECT_ATTACH_ENTITY, handle);
+            let m = mem();
+            let pass = Pass { target: 0.001, emitter: 0x1000, feet: NO_FEET, step: DT, now_ms: 0 };
+            let departed = m.update_points(item, 1, &pass, &mut State::new(), &mut Vec::new());
+            let mut calls = 0;
+            m.detach_effect(effect, departed, || calls += 1);
+            assert_eq!(calls, usize::from(expected), "{ratio} {mode} {handle:#x}");
+            let after = if expected { MODE_WORLD } else { mode };
+            assert_eq!(m.get::<u8>(effect + EFFECT_ATTACH_MODE), Some(after));
+        }
+        mem().detach_effect(0, true, || panic!("null effect"));
     }
 
     #[test]
