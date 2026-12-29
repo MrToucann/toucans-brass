@@ -1,7 +1,7 @@
-//! Custom WAV overrides and playback; the built-in sounds live in `synth`.
+//! Bundled and user WAV loading and playback; the built-in sounds live in `synth`.
 
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -254,34 +254,32 @@ fn condition_clink(clip: &Clip, surface: SurfaceType) -> Clip {
     Clip { rate: clip.rate, channels: clip.channels, samples }
 }
 
-/// Loads `<stem>.wav` and `<stem>_1..9.wav` files, each at most once.
-struct Loader<'a> {
-    dir: Option<&'a Path>,
+/// One `sounds` directory; each of its files is read at most once.
+struct Source {
+    dir: PathBuf,
     cache: HashMap<String, Option<Arc<Clip>>>,
     /// Names in `dir`, listed once so absent variants cost no `stat`.
     existing: HashSet<String>,
-    rejected: Vec<String>,
 }
 
-impl<'a> Loader<'a> {
-    fn new(dir: Option<&'a Path>) -> Self {
-        let existing = dir
-            .and_then(|d| std::fs::read_dir(d).ok())
+impl Source {
+    fn new(dir: PathBuf) -> Self {
+        let existing = std::fs::read_dir(&dir)
             .into_iter()
             .flatten()
             .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
             .collect();
-        Self { dir, cache: HashMap::new(), existing, rejected: Vec::new() }
+        Self { dir, cache: HashMap::new(), existing }
     }
 
-    fn file(&mut self, name: String) -> Option<Arc<Clip>> {
-        if let Some(clip) = self.cache.get(&name) {
+    fn file(&mut self, name: &str, rejected: &mut Vec<String>) -> Option<Arc<Clip>> {
+        if let Some(clip) = self.cache.get(name) {
             return clip.clone();
         }
-        if !self.existing.contains(&name) {
+        if !self.existing.contains(name) {
             return None;
         }
-        let path = self.dir?.join(&name);
+        let path = self.dir.join(name);
         let meta = std::fs::metadata(&path).ok().filter(std::fs::Metadata::is_file);
         let clip = meta.and_then(|meta| {
             let clip = (meta.len() <= MAX_WAV_BYTES)
@@ -290,17 +288,35 @@ impl<'a> Loader<'a> {
                 .and_then(|data| parse_wav(&data))
                 .map(|clip| Arc::new(clip.into_mono48()));
             if clip.is_none() {
-                self.rejected.push(name.clone());
+                rejected.push(name.to_owned());
             }
             clip
         });
-        self.cache.insert(name, clip.clone());
+        self.cache.insert(name.to_owned(), clip.clone());
         clip
     }
+}
 
-    fn variants(&mut self, stem: &str) -> Vec<Arc<Clip>> {
+/// Loads `<stem>.wav` and `<stem>_1..9.wav` files from sources in priority order.
+struct Loader {
+    sources: Vec<Source>,
+    rejected: Vec<String>,
+}
+
+impl Loader {
+    fn new(dirs: Vec<PathBuf>) -> Self {
+        Self { sources: dirs.into_iter().map(Source::new).collect(), rejected: Vec::new() }
+    }
+
+    /// Each file name comes from the first of the leading `depth` sources with a usable copy.
+    fn variants(&mut self, stem: &str, depth: usize) -> Vec<Arc<Clip>> {
         let numbered = (1..=9).map(|n| format!("{stem}_{n}.wav"));
-        numbered.chain([format!("{stem}.wav")]).filter_map(|name| self.file(name)).collect()
+        numbered
+            .chain([format!("{stem}.wav")])
+            .filter_map(|name| {
+                self.sources.iter_mut().take(depth).find_map(|source| source.file(&name, &mut self.rejected))
+            })
+            .collect()
     }
 
     /// The recordings for a slot, conditioned for its surface.
@@ -318,17 +334,25 @@ impl<'a> Loader<'a> {
 
     /// First match of: kind and surface, shared surface pack, kind alone. The flag marks a shared
     /// pack that rifle brass plays lower.
+    ///
+    /// All of these are tried in the first source before any later one, so a user's generic file
+    /// beats a bundled surface-specific one. Later sources fill the chosen stem's missing variants.
     fn find_casing(&mut self, kind: CasingKind, surface: SurfaceType) -> (Vec<Arc<Clip>>, bool) {
         let (stem, legacy) = kind.stems();
-        let own = self.variants(&format!("{stem}_{}", surface.slug()));
-        if !own.is_empty() {
-            return (own, false);
+        let mut tiers = vec![
+            (format!("{stem}_{}", surface.slug()), false),
+            (format!("brass_{}", surface.slug()), kind == CasingKind::LargeBrass),
+        ];
+        tiers.extend(legacy.iter().map(|&stem| (stem.to_owned(), false)));
+        let all = self.sources.len();
+        for depth in [1, all] {
+            for (stem, pitched) in &tiers {
+                if !self.variants(stem, depth).is_empty() {
+                    return (self.variants(stem, all), *pitched);
+                }
+            }
         }
-        let shared = self.variants(&format!("brass_{}", surface.slug()));
-        if !shared.is_empty() {
-            return (shared, kind == CasingKind::LargeBrass);
-        }
-        (legacy.iter().map(|stem| self.variants(stem)).find(|v| !v.is_empty()).unwrap_or_default(), false)
+        (Vec::new(), false)
     }
 }
 
@@ -346,10 +370,19 @@ pub struct Bank {
 }
 
 impl Bank {
-    /// Custom sounds come from `<data_dir>/sounds/`; an empty `data_dir` means built-ins only.
+    /// User sounds only; an empty `data_dir` means built-ins only.
+    #[cfg(test)]
     pub fn load(data_dir: &str) -> Self {
-        let dir = (!data_dir.is_empty()).then(|| Path::new(data_dir).join("sounds"));
-        let mut loader = Loader::new(dir.as_deref());
+        Self::load_with_fallback(data_dir, "")
+    }
+
+    /// Sounds come from `<data_dir>/sounds/` (user overrides), then `<mod_dir>/sounds/` (bundled),
+    /// then the built-in synthesis. Empty directories are skipped.
+    pub fn load_with_fallback(data_dir: &str, mod_dir: &str) -> Self {
+        let mut dirs = vec![data_dir, mod_dir];
+        dirs.dedup();
+        dirs.retain(|dir| !dir.is_empty());
+        let mut loader = Loader::new(dirs.into_iter().map(|dir| Path::new(dir).join("sounds")).collect());
         let mut procedural = 0;
         let mut or_built_in = |custom: Vec<Arc<Clip>>, build: &dyn Fn() -> Vec<Vec<f32>>| {
             if !custom.is_empty() {
@@ -366,14 +399,14 @@ impl Bank {
                 or_built_in(custom, &|| (0..VARIANTS).map(|v| synth::casing(kind, surface, v)).collect())
             })
             .collect();
-        let custom = loader.cache.values().filter(|c| c.is_some()).count();
+        let custom = loader.sources.iter().flat_map(|s| s.cache.values()).filter(|c| c.is_some()).count();
         let last_variant = [const { AtomicUsize::new(usize::MAX) }; SLOTS];
         Self { casings, last_variant, custom, procedural, rejected: loader.rejected }
     }
 
     pub fn summary(&self) -> String {
         format!(
-            "sounds: {} custom WAVs loaded, {} of {} slots procedural",
+            "sounds: {} WAV files loaded, {} of {} slots procedural",
             self.custom,
             self.procedural,
             self.casings.len()
@@ -642,6 +675,51 @@ mod tests {
         assert_eq!(bank.casings.len(), 21);
         assert_eq!(bank.custom, 12);
         assert_eq!(bank.procedural, 0);
+    }
+
+    #[test]
+    fn user_sounds_override_bundled_ones() {
+        let root = std::env::temp_dir().join(format!("toucans-brass-fallback-{}", std::process::id()));
+        let (data, bundled) = (root.join("data"), root.join("mod"));
+        for dir in [&data, &bundled] {
+            std::fs::create_dir_all(dir.join("sounds")).unwrap();
+        }
+        let put = |dir: &Path, name: &str, len: usize| {
+            let body = 1000i16.to_le_bytes().repeat(len);
+            std::fs::write(dir.join("sounds").join(name), wav(1, 16, RATE, 1, &body)).unwrap();
+        };
+        put(&bundled, "brass_small_concrete_1.wav", 100);
+        put(&bundled, "brass_small_concrete_2.wav", 101);
+        put(&bundled, "brass_small_metal.wav", 102);
+        put(&bundled, "brass_small_wood.wav", 103);
+        put(&bundled, "brass_small_dirt.wav", 104);
+        let load = || Bank::load_with_fallback(data.to_str().unwrap(), bundled.to_str().unwrap());
+        let level = |bank: &Bank, surface| -> Vec<usize> {
+            bank.casing(CasingKind::SmallBrass, surface).iter().map(|c| c.samples.len()).collect()
+        };
+        use SurfaceType as S;
+
+        let bank = load();
+        assert_eq!(level(&bank, S::Concrete), [100, 101]);
+        assert_eq!(level(&bank, S::Metal), [102]);
+        assert_eq!(bank.custom, 5);
+
+        put(&data, "brass_small_concrete_2.wav", 200);
+        put(&data, "brass_metal.wav", 201);
+        std::fs::write(data.join("sounds/brass_small_dirt.wav"), b"junk").unwrap();
+        let bank = load();
+        let same_dir = Bank::load_with_fallback(bundled.to_str().unwrap(), bundled.to_str().unwrap());
+        std::fs::remove_dir_all(&root).unwrap();
+
+        // One variant replaced, its sibling still bundled.
+        assert_eq!(level(&bank, S::Concrete), [100, 200]);
+        // A user's generic file beats the bundled surface-specific one.
+        assert_eq!(level(&bank, S::Metal), [201]);
+        assert_eq!(level(&bank, S::Wood), [103]);
+        // An unreadable user file falls back to the bundled copy.
+        assert_eq!(level(&bank, S::DirtGravel), [104]);
+        assert_eq!(bank.rejected, ["brass_small_dirt.wav"]);
+        assert_eq!(same_dir.custom, 5);
     }
 
     #[test]

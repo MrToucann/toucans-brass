@@ -483,7 +483,7 @@ impl NativeMod for PersistentBrass {
         self.ids.set((ids, clear)).map_err(|_| "settings registered twice".to_owned())?;
 
         let mut rt = self.runtime.lock().unwrap_or_else(PoisonError::into_inner);
-        let bank = Bank::load(host.data_dir());
+        let bank = Bank::load_with_fallback(host.data_dir(), host.mod_dir());
         for name in &bank.rejected {
             host.log(LogLevel::Warn, &format!("{name}: unusable WAV, skipped"));
         }

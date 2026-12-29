@@ -15,7 +15,7 @@ Native Linux PengVIn mod (ABI v1.6) for **title Build 1.0.2.1** that makes eject
   - Ballistic drop timing from real fall height (`12 m` probe + ped-underfoot fallback), caliber-specific bounce physics (`SmallBrass`, `LargeBrass`, `ShotgunHull`), brass-on-brass pile pings, pump-shotgun (`0.34 s`) & bolt-action (`0.42 s`) cycle delays, revolver reload dumps, and moving-car cabin clinks (`PED::IS_PED_IN_ANY_VEHICLE`).
   - Load-time WAV conditioning (leading-silence trim, single-hit transient extraction, active-RMS normalization to `-22 dBFS` / `-6 dBFS` peak ceiling), shuffle-bag no-immediate-repeat playback, rapid-fire burst limiter (`3 / 45 ms`), and subtle gunshot transient ducking.
 - **Performance:**
-  - Lock-free 128-entry negative cache & 64-entry positive cache on the PTFX hook, zero-alloc steady-state `tick()`, `lto = "thin"`, `codegen-units = 1`, stripped release `.so` (~500 KB), and built-in procedural fallback synthesis if no custom WAVs are installed.
+  - Lock-free 128-entry negative cache & 64-entry positive cache on the PTFX hook, zero-alloc steady-state `tick()`, `lto = "thin"`, `codegen-units = 1`, stripped release `.so` (~500 KB), and built-in procedural fallback synthesis if no WAVs are installed.
 
 ## Mod Settings
 
@@ -51,9 +51,11 @@ Copy `mod.toml` and `target/release/libtoucans_brass.so` into:
 ~/.local/share/PengVIn/mods/toucans-brass/
 ```
 
-### Optional Custom CC0 Sounds
+### Sounds
 
-The mod includes built-in procedural foley synthesis out of the box, or you can install custom 48 kHz mono WAVs into `~/.local/share/PengVIn/mods/.pengvin/data/toucans-brass/sounds/` using `./install-sounds.sh` (supports `brass_small_<surface>`, `brass_large_<surface>`, and `hull_<surface>` across `concrete`, `metal`, `wood`, `dirt`, `soft`, `water`, and `cabin`).
+Bundled CC0 studio foley installs into `<mod_dir>/sounds/`. You can override it per file in `<data_dir>/sounds/`; any user file for a slot, even a generic one, takes priority over bundled files for that slot. Slots with neither use the built-in procedural synthesis.
+
+To override, install 48 kHz mono WAVs into `~/.local/share/PengVIn/mods/.pengvin/data/toucans-brass/sounds/` using `./install-sounds.sh` (supports `brass_small_<surface>`, `brass_large_<surface>`, and `hull_<surface>` across `concrete`, `metal`, `wood`, `dirt`, `soft`, `water`, and `cabin`).
 
 ## License
 
