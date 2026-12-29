@@ -33,7 +33,7 @@ All settings update live in PengVIn's Mod Settings menu:
 | **NPC radius (m)** | `15.0` | `5.0–60.0` | Max distance for NPC casings |
 | **Casing lifetime (s)** | `180` | `10–600` | Visual ground persistence duration |
 | **Max casings** | `250` | `50–1000` | Tracked audio/scuff casing pool size |
-| **Clear casings** | button | — | Clear tracked casings and pending clinks |
+| **Clear casings** | button | — | Clear settled visual brass and pending clinks |
 
 ## Building & Installing
 

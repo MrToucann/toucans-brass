@@ -367,13 +367,20 @@ impl PersistentBrass {
         }
     }
 
+    /// The "Clear casings" button: also flushes settled visual brass at any slowed rate.
     fn clear(&self, rt: &mut Runtime) {
+        self.drop_tracked(rt);
+        ptfx_brass::clear_settled();
+    }
+
+    /// Runs every tick while disabled, so it must not open the particle flush window.
+    fn drop_tracked(&self, rt: &mut Runtime) {
         let game = Game(self.host);
         for prop in rt.pool.clear() {
             game.delete(prop);
         }
         rt.cylinders.clear();
-        ptfx_brass::clear_settled();
+        ptfx_brass::forget_settled();
         rt.reset_steps();
     }
 
@@ -471,7 +478,7 @@ impl NativeMod for PersistentBrass {
         let ids = Ids::register(host);
         let clear = host
             .config()
-            .register_button("clear_casings", "Clear casings", "Remove all tracked casings", clear_pressed, 0)
+            .register_button("clear_casings", "Clear casings", "Clear settled visual brass and pending clinks", clear_pressed, 0)
             .unwrap_or(0);
         self.ids.set((ids, clear)).map_err(|_| "settings registered twice".to_owned())?;
 
@@ -500,7 +507,7 @@ impl NativeMod for PersistentBrass {
         let Some(ped) = player else {
             // Unconditional: bounces can be pending with no casings left.
             if !SETTINGS.enabled.get() || !SETTINGS.persistent_brass.get() {
-                self.clear(rt);
+                self.drop_tracked(rt);
             }
             // Queued clinks must not fire after a cutscene, load or teleport.
             if !player_ready {
@@ -515,12 +522,12 @@ impl NativeMod for PersistentBrass {
             game.report_missing();
             rt.player_ready_at = rt.clock.max(f64::MIN_POSITIVE);
         }
-        if CLEAR_REQUESTED.swap(false, Relaxed) {
-            self.clear(rt);
-        }
         if game.paused() {
             release_foot();
             return;
+        }
+        if CLEAR_REQUESTED.swap(false, Relaxed) {
+            self.clear(rt);
         }
         let step_dt = if dt.is_finite() { dt.clamp(0.0, 0.25) } else { 0.0 };
         rt.clock += step_dt;
@@ -592,7 +599,7 @@ impl NativeMod for PersistentBrass {
             return;
         };
         if !SETTINGS.persistent_brass.get() {
-            self.clear(rt);
+            self.drop_tracked(rt);
             return;
         }
         if SETTINGS.include_npcs.get() {

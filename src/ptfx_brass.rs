@@ -60,10 +60,10 @@ const REST_DZ_M: f32 = 0.002;
 const SETTLE_RATIO: f32 = 0.80;
 /// Points this close to death are left to fade out.
 const DYING_RATIO: f32 = 0.99;
-/// `m_invLife` of a flushed casing: a settled one fades out in at most 0.2 s.
-const FLUSH_INV_LIFE: f32 = 1.0;
+/// `m_invLife` of a flushed casing: the last 0.2 of its life takes 0.1 s, or 0.5 s in slow motion.
+const FLUSH_INV_LIFE: f32 = 2.0;
 /// How long after a clear shell emitters keep flushing.
-const FLUSH_WINDOW_MS: u64 = 500;
+const FLUSH_WINDOW_MS: u64 = 2000;
 /// Vanilla seconds spent reaching `SETTLE_RATIO`.
 const VANILLA_SETTLE_S: f32 = 3.4;
 
@@ -466,19 +466,17 @@ pub fn clear_kicks() {
 }
 
 /// Forgets all settled casings and kicks, and has shell emitters fade their settled particles.
-/// Lock-free when there are none.
 pub fn clear_settled() {
     // Unconditional: slowed casings that are still moving are not in the table.
     FLUSH_UNTIL_MS.store(now_ms().saturating_add(FLUSH_WINDOW_MS), Ordering::Release);
+    forget_settled();
+}
+
+/// Drops settled casings and kicks without opening the flush window. Lock-free when there are none.
+pub fn forget_settled() {
     if HAS_SETTLED.load(Ordering::Acquire) || HAS_KICKS.load(Ordering::Acquire) {
         reset_state();
     }
-}
-
-/// Whether settled casings must fade now: persistence is off, or a clear is recent.
-fn flushing() -> bool {
-    let enabled = SETTINGS.enabled.get() && SETTINGS.persistent_brass.get();
-    !enabled || now_ms() < FLUSH_UNTIL_MS.load(Ordering::Acquire)
 }
 
 /// Once per `SWEEP_MS`, drops stale entries. Lock-free on all other calls.
@@ -771,8 +769,11 @@ impl<M: TitleMemory> Mem<M> {
         departed
     }
 
-    /// Drops the emitter's entries and lets its settled points expire.
-    fn flush_points(&self, items: usize, count: usize, emitter: usize, state: &mut State) {
+    /// Drops the emitter's entries and lets its settled points expire. Unless `explicit_clear`,
+    /// only points this mod slowed are touched, so vanilla-rate casings stay vanilla.
+    fn flush_points(&self, items: usize, count: usize, emitter: usize, explicit_clear: bool, state: &mut State) {
+        // The fastest rate `update_points` writes, with its tolerance.
+        let slowed_max = compute_target_inv_life(10.0) * 1.05;
         state.evict_emitter(emitter);
         for i in 0..count {
             let Some(item) = i.checked_mul(POINT_STRIDE).and_then(|off| items.checked_add(off)) else { return };
@@ -780,8 +781,12 @@ impl<M: TitleMemory> Mem<M> {
             let (Some(ratio), Some(inv_life)) = (field(POINT_LIFE_RATIO), field(POINT_INV_LIFE)) else {
                 continue;
             };
-            // False for NaN.
-            if (SETTLE_RATIO..DYING_RATIO).contains(&ratio) && inv_life.is_finite() && inv_life < FLUSH_INV_LIFE * 0.95 {
+            // False for NaN. Up to 1.0: a slowed casing past `DYING_RATIO` would still linger.
+            if (SETTLE_RATIO..1.0).contains(&ratio)
+                && inv_life.is_finite()
+                && inv_life < FLUSH_INV_LIFE * 0.95
+                && (explicit_clear || inv_life <= slowed_max)
+            {
                 self.set(item + POINT_INV_LIFE, FLUSH_INV_LIFE);
             }
         }
@@ -790,8 +795,10 @@ impl<M: TitleMemory> Mem<M> {
     /// One update of a shell emitter's points, under the current settings.
     /// Returns whether a casing has left the gun; never while flushing.
     fn apply(&self, items: usize, count: usize, emitter: usize, dt: f32, state: &mut State, pins: &mut Vec<Pin>) -> bool {
-        if flushing() {
-            self.flush_points(items, count, emitter, state);
+        let enabled = SETTINGS.enabled.get() && SETTINGS.persistent_brass.get();
+        let explicit_clear = now_ms() < FLUSH_UNTIL_MS.load(Ordering::Acquire);
+        if explicit_clear || !enabled {
+            self.flush_points(items, count, emitter, explicit_clear, state);
             return false;
         }
         let target = compute_target_inv_life(SETTINGS.casing_lifetime_sec.get());
@@ -1428,6 +1435,35 @@ mod tests {
             flag.set(false);
             assert_eq!(apply(&m, &mut state, item), (false, 0));
             assert_eq!((state.count, inv_life(&m, item)), (0, FLUSH_INV_LIFE));
+        }
+    }
+
+    #[test]
+    fn a_slowed_straggler_past_the_dying_ratio_is_flushed() {
+        let (_globals, _defaults) = (globals(), Defaults);
+        drop(Defaults);
+        let (m, mut state, item) = slowed();
+        put(item + POINT_LIFE_RATIO, 0.995f32);
+        clear_settled();
+        apply(&m, &mut state, item);
+        assert_eq!(inv_life(&m, item), 2.0);
+    }
+
+    #[test]
+    fn passive_disable_leaves_vanilla_rate_casings_alone() {
+        let (_globals, _defaults) = (globals(), Defaults);
+        drop(Defaults);
+        SETTINGS.persistent_brass.set(false);
+        forget_settled();
+        for (ratio, inv, expected) in
+            [(0.85, 0.235f32, 0.235), (0.995, 0.235, 0.235), (0.85, 0.001, FLUSH_INV_LIFE), (0.995, 0.001, FLUSH_INV_LIFE)]
+        {
+            let (_, _, item) = point_list(0, 0, [1, 0]);
+            let (m, mut state) = (mem(), State::new());
+            resting(item, ratio, POS, ROT);
+            put(item + POINT_INV_LIFE, inv);
+            assert_eq!(apply(&m, &mut state, item), (false, 0));
+            assert_eq!(inv_life(&m, item), expected, "{ratio} {inv}");
         }
     }
 
