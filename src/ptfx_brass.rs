@@ -30,13 +30,9 @@ const POOLS_RVA: usize = 0x06DC_C388;
 /// `ptfxAttach::Attach`.
 const ATTACH_RVA: usize = 0x04E9_0590;
 const ATTACH_BYTES: [u8; 10] = [0x41, 0x56, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x50];
-/// `ptxEffectInst::m_attachMode`, a `u8`.
-const EFFECT_ATTACH_MODE: usize = 0x400;
-/// `ptxEffectInst::m_attachEntityHandle`, a `u32`.
-const EFFECT_ATTACH_ENTITY: usize = 0x424;
-const MODE_ENTITY: u8 = 1;
-const MODE_WORLD: u8 = 2;
-const NO_ENTITY: u32 = 0xFFFC_FFFF;
+/// `ptfxAttach::GetAttachEntity`. The bytes end in a `call rel32`, on an instruction boundary.
+const GET_ATTACH_ENTITY_RVA: usize = 0x0523_0430;
+const GET_ATTACH_ENTITY_BYTES: [u8; 12] = [0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x20, 0xE8, 0xE4, 0x7F, 0xC6, 0xFF];
 /// Life ratio past which a casing has certainly left the gun.
 const DEPARTED_RATIO: f32 = 0.25;
 
@@ -106,6 +102,10 @@ static HOST: OnceLock<Host> = OnceLock::new();
 static ORIGINAL: AtomicUsize = AtomicUsize::new(0);
 /// Address of `ptfxAttach::Attach`; `0` while unverified.
 static ATTACH_FN: AtomicUsize = AtomicUsize::new(0);
+/// Address of `ptfxAttach::GetAttachEntity`; `0` while unverified.
+static GET_ATTACH_FN: AtomicUsize = AtomicUsize::new(0);
+/// Set once the first detach has been logged.
+static DETACH_LOGGED: AtomicBool = AtomicBool::new(false);
 static STOPPED: AtomicBool = AtomicBool::new(false);
 static LOGS: Mutex<Logs> = Mutex::new(Logs { queue: Vec::new(), seen: Vec::new() });
 /// Set while `Logs::queue` holds lines.
@@ -543,9 +543,7 @@ impl TitleMemory for Memory {
 
 /// Plain numbers, valid for any bit pattern.
 trait Plain: Copy + Default {}
-impl Plain for u8 {}
 impl Plain for i32 {}
-impl Plain for u32 {}
 impl Plain for f32 {}
 impl Plain for u64 {}
 impl Plain for usize {}
@@ -757,24 +755,6 @@ impl<M: TitleMemory> Mem<M> {
         departed
     }
 
-    /// Detaches an effect that still follows the weapon once its casing is out, so destroying the
-    /// weapon entity does not kill it. Call only outside the original update.
-    fn detach_effect(&self, effect: usize, departed: bool, attach: impl FnOnce()) {
-        if !departed || effect == 0 {
-            return;
-        }
-        let field = |off: usize| effect.checked_add(off);
-        let (Some(mode_at), Some(entity_at)) = (field(EFFECT_ATTACH_MODE), field(EFFECT_ATTACH_ENTITY)) else {
-            return;
-        };
-        if self.get::<u8>(mode_at) == Some(MODE_ENTITY)
-            && self.get::<u32>(entity_at).is_some_and(|h| h != NO_ENTITY)
-        {
-            attach();
-            self.set(mode_at, MODE_WORLD);
-        }
-    }
-
     /// Pins again whatever the update changed.
     fn repin(&self, pins: &[Pin]) {
         for pin in pins {
@@ -849,18 +829,50 @@ fn after_update(pins: &[Pin], effect_inst: *mut u8, departed: bool) {
     let Some(host) = HOST.get() else { return };
     let mem = Mem(host.memory());
     mem.repin(pins);
+    if departed {
+        detach_if_ready(effect_inst);
+    }
+}
+
+/// Calls `detach` if the effect still has an attach entity. Returns whether it did.
+fn detach_if_attached(entity: impl FnOnce() -> *const u8, detach: impl FnOnce()) -> bool {
+    let attached = !entity().is_null();
+    if attached {
+        detach();
+    }
+    attached
+}
+
+/// Detaches an effect that still follows the weapon once its casing is out, so destroying the
+/// weapon entity does not kill it. Call only outside the original update.
+fn detach_if_ready(effect_inst: *mut u8) {
     let attach = ATTACH_FN.load(Ordering::Acquire);
-    if attach != 0 {
-        // SAFETY: `install` verified the prologue of the function at this address.
-        let attach: Attach = unsafe { std::mem::transmute(attach) };
-        // SAFETY: `effect_inst` is the live effect of this update; a null entity detaches it.
-        mem.detach_effect(effect_inst as usize, departed, || unsafe { attach(effect_inst, std::ptr::null(), -1, 0, 0) });
+    let get_attach = GET_ATTACH_FN.load(Ordering::Acquire);
+    if attach == 0 || get_attach == 0 || effect_inst.is_null() {
+        return;
+    }
+    // SAFETY: `install` verified the prologue of the function at this address.
+    let attach: Attach = unsafe { std::mem::transmute(attach) };
+    // SAFETY: as above.
+    let get_attach: GetAttachEntity = unsafe { std::mem::transmute(get_attach) };
+    let detached = detach_if_attached(
+        // SAFETY: `effect_inst` is the live effect of this update.
+        || unsafe { get_attach(effect_inst) },
+        // SAFETY: as above; a null entity detaches it.
+        || unsafe { attach(effect_inst, std::ptr::null(), -1, 0, 0) },
+    );
+    if detached && !DETACH_LOGGED.swap(true, Ordering::Relaxed) {
+        // Queued: this is not the script thread.
+        logs().queue.push("ptfx_brass: detached shell effect from weapon entity".to_owned());
+        HAS_LOGS.store(true, Ordering::Release);
     }
 }
 
 type UpdatePoints = unsafe extern "win64" fn(*mut u8, *mut u8, *mut u8, f32) -> u64;
 /// `(effect_inst, entity, bone_idx, attach_mode, flag)`.
 type Attach = unsafe extern "win64" fn(*mut u8, *const u8, i32, i32, u8);
+/// `effect_inst` to its attached `fwEntity`, or null.
+type GetAttachEntity = unsafe extern "win64" fn(*mut u8) -> *const u8;
 
 // Returns `u64` only to pass the original's RAX through untouched.
 unsafe extern "win64" fn update_detour(emitter_inst: *mut u8, effect_inst: *mut u8, arg3: *mut u8, dt: f32) -> u64 {
@@ -905,6 +917,8 @@ pub fn sync(host: Host) {
 pub fn restore_all(_host: Host) {
     STOPPED.store(true, Ordering::Relaxed);
     ATTACH_FN.store(0, Ordering::Release);
+    GET_ATTACH_FN.store(0, Ordering::Release);
+    DETACH_LOGGED.store(false, Ordering::Relaxed);
     set_player_feet(Foot::default(), Foot::default());
     reset_state();
     CACHES.clear();
@@ -929,17 +943,26 @@ pub fn install(host: Host) -> Option<u64> {
     reset_state();
     STOPPED.store(false, Ordering::Relaxed);
     ATTACH_FN.store(0, Ordering::Release);
+    GET_ATTACH_FN.store(0, Ordering::Release);
+    DETACH_LOGGED.store(false, Ordering::Relaxed);
     let target = host.title_base() + UPDATE_RVA;
     if !supported_build(host) || !host.memory().is_readable(target, UPDATE_BYTES.len()) {
         host.log(LogLevel::Warn, "ptfx_brass: unsupported title build, not hooked");
         return None;
     }
     let attach = host.title_base() + ATTACH_RVA;
+    let get_attach = host.title_base() + GET_ATTACH_ENTITY_RVA;
     let mut probe = [0u8; ATTACH_BYTES.len()];
-    if host.memory().read(attach, &mut probe) && probe == ATTACH_BYTES {
+    let mut get_probe = [0u8; GET_ATTACH_ENTITY_BYTES.len()];
+    if host.memory().read(attach, &mut probe)
+        && probe == ATTACH_BYTES
+        && host.memory().read(get_attach, &mut get_probe)
+        && get_probe == GET_ATTACH_ENTITY_BYTES
+    {
         ATTACH_FN.store(attach, Ordering::Release);
+        GET_ATTACH_FN.store(get_attach, Ordering::Release);
     } else {
-        host.log(LogLevel::Warn, "ptfx_brass: ptfxAttach::Attach mismatch, casings stay attached to weapons");
+        host.log(LogLevel::Warn, "ptfx_brass: ptfxAttach mismatch, casings stay attached to weapons");
     }
     let desc = DetourDesc {
         size: DetourDesc::SIZE_V1_6,
@@ -1403,30 +1426,24 @@ mod tests {
 
     #[test]
     fn detaches_only_an_attached_effect_whose_casing_left_the_gun() {
-        // (life ratio, attach mode, entity handle, detaches)
-        for (ratio, mode, handle, expected) in [
-            (0.25, MODE_ENTITY, 7, true),
-            (0.90, MODE_ENTITY, 7, true),
-            (0.249, MODE_ENTITY, 7, false),
-            (f32::NAN, MODE_ENTITY, 7, false),
-            (0.50, MODE_WORLD, 7, false),
-            (0.50, MODE_ENTITY, NO_ENTITY, false),
+        let weapon = 0u8;
+        let (attached, detached) = (&raw const weapon, std::ptr::null::<u8>());
+        // (life ratio, attach entity, detaches)
+        for (ratio, entity, expected) in [
+            (0.25, attached, true),
+            (0.90, attached, true),
+            (0.249, attached, false),
+            (f32::NAN, attached, false),
+            (0.50, detached, false),
         ] {
             let (_, _, item) = point_list(0, 0, [1, 0]);
             resting(item, ratio, POS, ROT);
-            let effect = Box::leak(Box::new([0u64; 0x430 / 8])).as_mut_ptr() as usize;
-            put(effect + EFFECT_ATTACH_MODE, mode);
-            put(effect + EFFECT_ATTACH_ENTITY, handle);
-            let m = mem();
             let pass = Pass { target: 0.001, emitter: 0x1000, feet: NO_FEET, step: DT, now_ms: 0 };
-            let departed = m.update_points(item, 1, &pass, &mut State::new(), &mut Vec::new());
+            let departed = mem().update_points(item, 1, &pass, &mut State::new(), &mut Vec::new());
             let mut calls = 0;
-            m.detach_effect(effect, departed, || calls += 1);
-            assert_eq!(calls, usize::from(expected), "{ratio} {mode} {handle:#x}");
-            let after = if expected { MODE_WORLD } else { mode };
-            assert_eq!(m.get::<u8>(effect + EFFECT_ATTACH_MODE), Some(after));
+            let did = departed && detach_if_attached(|| entity, || calls += 1);
+            assert_eq!((did, calls), (expected, usize::from(expected)), "{ratio} {entity:?}");
         }
-        mem().detach_effect(0, true, || panic!("null effect"));
     }
 
     #[test]
