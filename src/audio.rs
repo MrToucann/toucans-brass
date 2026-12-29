@@ -600,7 +600,7 @@ mod tests {
 
     #[test]
     fn override_priority_and_variants() {
-        let root = std::env::temp_dir().join(format!("persistent-brass-test-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("toucans-brass-test-{}", std::process::id()));
         let sounds = root.join("sounds");
         std::fs::create_dir_all(&sounds).unwrap();
         let put = |name: &str, len: usize| {

@@ -2,7 +2,7 @@
 # Converts audio files to 48 kHz mono 16-bit WAV and installs them as numbered sound variants.
 set -euo pipefail
 
-dest="${PERSISTENT_BRASS_SOUNDS:-$HOME/.local/share/PengVIn/mods/.pengvin/data/persistent-brass/sounds}"
+dest="${TOUCANS_BRASS_SOUNDS:-$HOME/.local/share/PengVIn/mods/.pengvin/data/toucans-brass/sounds}"
 surfaces='concrete|metal|wood|dirt|soft|water|cabin'
 slots="^(brass_($surfaces)|(brass_small|brass_large|hull)(_($surfaces))?|shell_hull)\$"
 

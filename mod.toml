@@ -1,7 +1,7 @@
-name = "Persistent Brass"
+name = "Toucan's Brass"
 version = "0.1.0"
 author = "mr.toucann"
 description = "Persistent brass casings with realistic, surface-aware 3D clink audio. Revolvers dump their spent brass on reload."
-library = "libpersistent_brass.so"
+library = "libtoucans_brass.so"
 abi = "1.6"
 enabled = false

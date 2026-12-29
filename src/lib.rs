@@ -1,4 +1,4 @@
-//! Persistent Brass: lasting shell casings with surface-aware clinks.
+//! Toucan's Brass: lasting shell casings with surface-aware clinks.
 
 mod audio;
 mod brass;

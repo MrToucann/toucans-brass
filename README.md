@@ -1,4 +1,4 @@
-# Persistent Brass
+# Toucan's Brass
 
 Native Linux PengVIn mod (ABI v1.6) for **title Build 1.0.2.1** that makes ejected brass casings and shotgun hulls stay on the ground with realistic surface-aware 3D acoustics and interactive per-boot kick physics.
 
@@ -45,15 +45,15 @@ cargo clippy --all-targets -- -D warnings
 cargo build --release --locked
 ```
 
-Copy `mod.toml` and `target/release/libpersistent_brass.so` into:
+Copy `mod.toml` and `target/release/libtoucans_brass.so` into:
 
 ```text
-~/.local/share/PengVIn/mods/persistent-brass/
+~/.local/share/PengVIn/mods/toucans-brass/
 ```
 
 ### Optional Custom CC0 Sounds
 
-The mod includes built-in procedural foley synthesis out of the box, or you can install custom 48 kHz mono WAVs into `~/.local/share/PengVIn/mods/.pengvin/data/persistent-brass/sounds/` using `./install-sounds.sh` (supports `brass_small_<surface>`, `brass_large_<surface>`, and `hull_<surface>` across `concrete`, `metal`, `wood`, `dirt`, `soft`, `water`, and `cabin`).
+The mod includes built-in procedural foley synthesis out of the box, or you can install custom 48 kHz mono WAVs into `~/.local/share/PengVIn/mods/.pengvin/data/toucans-brass/sounds/` using `./install-sounds.sh` (supports `brass_small_<surface>`, `brass_large_<surface>`, and `hull_<surface>` across `concrete`, `metal`, `wood`, `dirt`, `soft`, `water`, and `cabin`).
 
 ## License
 

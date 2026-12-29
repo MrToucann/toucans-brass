@@ -7,7 +7,7 @@ name = "pengvin-mod"
 version = "0.1.0"
 
 [[package]]
-name = "persistent_brass"
+name = "toucans_brass"
 version = "0.1.0"
 dependencies = [
  "pengvin-mod",

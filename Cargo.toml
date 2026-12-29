@@ -1,5 +1,5 @@
 [package]
-name = "persistent_brass"
+name = "toucans_brass"
 version = "0.1.0"
 edition = "2024"
 publish = false
