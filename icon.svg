@@ -1,12 +1,61 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="48" height="48">
-  <rect width="48" height="48" rx="10" fill="#1c1f26"/>
-  <ellipse cx="24" cy="40" rx="17" ry="3" fill="#000" opacity="0.35"/>
-  <g transform="rotate(35 24 24)">
-    <path d="M18 9 h12 v26 h-12 z" fill="#c9962f"/>
-    <path d="M20 9 h3 v26 h-3 z" fill="#f4d678"/>
-    <path d="M27 9 h3 v26 h-3 z" fill="#8f661c"/>
-    <ellipse cx="24" cy="9" rx="6" ry="2.2" fill="#4a3510" stroke="#f4d678" stroke-width="1"/>
-    <rect x="19" y="35" width="10" height="2" fill="#7a5617"/>
-    <rect x="17" y="37" width="14" height="4" rx="1" fill="#d9a83c"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="night" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0d0a1a"/>
+      <stop offset="1" stop-color="#1c1033"/>
+    </linearGradient>
+    <linearGradient id="beak" x1="0" y1="0" x2="1" y2="0.6">
+      <stop offset="0" stop-color="#ffd23f"/>
+      <stop offset="0.5" stop-color="#ff8a2a"/>
+      <stop offset="1" stop-color="#ff3d8b"/>
+    </linearGradient>
+    <linearGradient id="brass" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fff3a8"/>
+      <stop offset="0.45" stop-color="#ffd23f"/>
+      <stop offset="1" stop-color="#d97a16"/>
+    </linearGradient>
+  </defs>
+  <rect width="256" height="256" rx="56" fill="url(#night)"/>
+  <!-- warm brass corner brackets -->
+  <path d="M28 54V40a12 12 0 0 1 12-12h14M202 28h14a12 12 0 0 1 12 12v14M228 202v14a12 12 0 0 1-12 12h-14M54 228H40a12 12 0 0 1-12-12v-14"
+        fill="none" stroke="#ffd23f" stroke-width="5" stroke-linecap="round" opacity="0.5"/>
+  <!-- toucan body and head (matching Toucan HUD motif) -->
+  <path d="M36 218C34 172 38 128 48 102C58 72 80 58 104 60C124 62 136 76 138 96L128 140C138 164 140 190 134 218Z"
+        fill="#1d2450" stroke="#4a4f8c" stroke-width="3" stroke-linejoin="round"/>
+  <!-- throat -->
+  <path d="M130 112C110 114 92 108 80 116C68 138 76 170 100 182C114 188 128 184 135 176C134 162 131 152 127 141Z" fill="#ffffff"/>
+  <!-- beak -->
+  <path d="M120 76C150 66 178 76 190 100C196 114 196 132 188 146C180 130 166 126 146 126C134 126 124 128 120 124C128 110 128 92 120 76Z" fill="url(#beak)"/>
+  <path d="M126 105C150 100 176 104 192 118" fill="none" stroke="#1c1033" stroke-width="3.5" stroke-linecap="round" opacity="0.55"/>
+  <!-- eye -->
+  <circle cx="99" cy="92" r="14" fill="#2ef2e8"/>
+  <circle cx="101" cy="92" r="6.5" fill="#0d0a1a"/>
+  <circle cx="103.5" cy="89.5" r="2.2" fill="#ffffff"/>
+  <!-- tumbling brass shell casings -->
+  <!-- top ejected casing -->
+  <g transform="translate(182 54) rotate(-32)">
+    <rect x="0" y="0" width="32" height="12" rx="2.5" fill="url(#brass)" stroke="#1c1033" stroke-width="2.2"/>
+    <rect x="-5" y="-1.5" width="6" height="15" rx="2" fill="#ff8a2a" stroke="#1c1033" stroke-width="2"/>
+    <line x1="6" y1="3.5" x2="26" y2="3.5" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" opacity="0.75"/>
   </g>
+  <!-- mid-air tumbling casing -->
+  <g transform="translate(198 134) rotate(28)">
+    <rect x="0" y="0" width="34" height="13" rx="2.5" fill="url(#brass)" stroke="#1c1033" stroke-width="2.2"/>
+    <rect x="-5" y="-1.5" width="6" height="16" rx="2" fill="#ff8a2a" stroke="#1c1033" stroke-width="2"/>
+    <line x1="6" y1="4" x2="28" y2="4" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" opacity="0.75"/>
+  </g>
+  <!-- resting casings pile at bottom right -->
+  <g transform="translate(154 196) rotate(-14)">
+    <rect x="0" y="0" width="38" height="14" rx="2.5" fill="url(#brass)" stroke="#1c1033" stroke-width="2.2"/>
+    <rect x="-6" y="-1.5" width="7" height="17" rx="2" fill="#ff8a2a" stroke="#1c1033" stroke-width="2"/>
+    <line x1="6" y1="4" x2="31" y2="4" stroke="#ffffff" stroke-width="2" stroke-linecap="round" opacity="0.8"/>
+  </g>
+  <g transform="translate(182 204) rotate(8)">
+    <rect x="0" y="0" width="36" height="14" rx="2.5" fill="url(#brass)" stroke="#1c1033" stroke-width="2.2"/>
+    <rect x="-6" y="-1.5" width="7" height="17" rx="2" fill="#ff8a2a" stroke="#1c1033" stroke-width="2"/>
+    <line x1="6" y1="4" x2="29" y2="4" stroke="#ffffff" stroke-width="2" stroke-linecap="round" opacity="0.8"/>
+  </g>
+  <!-- glint sparks -->
+  <path d="M214 96l2.5 6.5 6.5 2.5-6.5 2.5-2.5 6.5-2.5-6.5-6.5-2.5 6.5-2.5z" fill="#2ef2e8"/>
+  <path d="M168 164l2 5 5 2-5 2-2 5-2-5-5-2 5-2z" fill="#ffe66d"/>
 </svg>
